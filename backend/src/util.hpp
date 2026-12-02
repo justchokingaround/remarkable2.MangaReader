@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <csignal>
@@ -16,6 +17,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -409,6 +411,48 @@ inline bool httpsDownloadFile(const std::string& url, const fs::path& dest, int 
         }
     }
     fs::remove(tmp, ec);
+    return false;
+}
+
+// Manga pages come from CDNs that rate-limit, time out, and now and then
+// answer 200 with an HTML error page.  One bad page used to abort the
+// whole chapter ("Failed downloading page 11"), and a background preload
+// of the next chapter makes that likelier, so a page is retried with a
+// growing pause and its bytes are checked to be an image before it counts.
+inline bool fileLooksLikeImage(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    unsigned char head[12] = {0};
+    in.read(reinterpret_cast<char*>(head), sizeof(head));
+    auto n = in.gcount();
+    if (n < 4) return false;
+    if (head[0] == 0xFF && head[1] == 0xD8) return true;  // jpeg
+    if (head[0] == 0x89 && head[1] == 'P' && head[2] == 'N' && head[3] == 'G') return true;
+    if (head[0] == 'G' && head[1] == 'I' && head[2] == 'F') return true;
+    if (head[0] == 'R' && head[1] == 'I' && head[2] == 'F' && head[3] == 'F') return true;  // webp
+    if (head[0] == 'B' && head[1] == 'M') return true;
+    if (n >= 12 && head[4] == 'f' && head[5] == 't' && head[6] == 'y' && head[7] == 'p') return true;
+    return false;
+}
+
+inline bool httpsDownloadImage(const std::string& url, const fs::path& dest,
+                               const std::atomic<bool>* cancelFlag = nullptr,
+                               int attempts = 4, int timeoutSec = 40) {
+    for (int attempt = 1; attempt <= attempts; ++attempt) {
+        if (cancelFlag && cancelFlag->load()) return false;
+        if (httpsDownloadFile(url, dest, timeoutSec) && fileLooksLikeImage(dest)) {
+            return true;
+        }
+        std::error_code ec;
+        fs::remove(dest, ec);
+        if (attempt == attempts) break;
+        // 0.4s, 1.6s, 3.6s: short enough to stay invisible on one page,
+        // long enough to outlast a CDN hiccup or a 429 window.
+        for (int slept = 0; slept < 400 * attempt * attempt; slept += 100) {
+            if (cancelFlag && cancelFlag->load()) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }
     return false;
 }
 

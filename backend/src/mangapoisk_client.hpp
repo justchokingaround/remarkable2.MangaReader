@@ -372,7 +372,7 @@ public:
             }
             char idxBuf[32];
             std::snprintf(idxBuf, sizeof(idxBuf), "%04zu%s", i + 1, ext.c_str());
-            if (!util::httpsDownloadFile(urls[i], tmpDir / idxBuf, 40)) {
+            if (!util::httpsDownloadImage(urls[i], tmpDir / idxBuf, cancelFlag)) {
                 fs::remove_all(tmpDir, ec);
                 if (errOut) *errOut = "Failed downloading page " + std::to_string(i + 1);
                 return false;

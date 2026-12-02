@@ -314,7 +314,7 @@ public:
             fs::path pagePath = tmpDir / idxBuf;
 
             std::string pageUrl = baseUrl + "/data/" + hash + "/" + fileName;
-            bool pageOk = util::httpsDownloadFile(pageUrl, pagePath, 40);
+            bool pageOk = util::httpsDownloadImage(pageUrl, pagePath, cancelFlag);
 
             if (!pageOk && i < saverArr.size()) {
                 std::string saverName = saverArr[i].str();
@@ -324,7 +324,7 @@ public:
                 std::snprintf(idxBuf, sizeof(idxBuf), "%04zu%s", i + 1, saverExt.c_str());
                 pagePath = tmpDir / idxBuf;
                 std::string saverUrl = baseUrl + "/data-saver/" + hash + "/" + saverName;
-                pageOk = util::httpsDownloadFile(saverUrl, pagePath, 40);
+                pageOk = util::httpsDownloadImage(saverUrl, pagePath, cancelFlag);
             }
 
             if (!pageOk) {

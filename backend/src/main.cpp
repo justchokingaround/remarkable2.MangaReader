@@ -22,6 +22,7 @@
 #include <filesystem>
 #include <iostream>
 #include <list>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -134,6 +135,21 @@ class Rm2MangaApp {
     std::string activeChapterSlug_;
     std::string preloadedChapterSlug_;
     std::set<std::string> preloadingKeys_;
+
+    // One chapter downloads at a time per chapter key.  The preload of the
+    // next chapter runs in the background while reading, so reaching the
+    // end could start a second download of the same chapter into the same
+    // `.downloading' folder: the two runs then deleted each other's pages
+    // and the reader reported a failed page.
+    std::mutex chapterLockMu_;
+    std::map<std::string, std::shared_ptr<std::mutex>> chapterLocks_;
+
+    std::shared_ptr<std::mutex> chapterLock(const std::string& key) {
+        std::lock_guard<std::mutex> lock(chapterLockMu_);
+        auto& slot = chapterLocks_[key];
+        if (!slot) slot = std::make_shared<std::mutex>();
+        return slot;
+    }
 
     // Download queue
     std::mutex dlMu_;
@@ -1259,6 +1275,18 @@ private:
         std::string* errOut) {
         std::string ckey = store::makeChapterKey(sourceId, mangaId, chapterId);
         auto pinned = currentPinnedSlugs();
+        // A preload of this same chapter may still be running; wait for it
+        // and the checks below will find its result instead of downloading
+        // the chapter a second time next to it.  Polled rather than blocking
+        // so a cancelled download can still give up while it waits.
+        std::unique_lock<std::mutex> chapterGuard(*chapterLock(ckey), std::defer_lock);
+        while (!chapterGuard.try_lock()) {
+            if (cancelFlag && cancelFlag->load()) {
+                if (errOut) *errOut = "Download cancelled";
+                return {};
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
 
         // 1. Check if we already have a verified local path recorded
         Json::Value dlRec = state_.getDownloadRecord(sourceId, mangaId, chapterId);
@@ -1900,8 +1928,11 @@ private:
                 pushLibraryEvent();
                 pushDownloadsEvent();
 
-                // If opening near the end of a short chapter, start preloading next chapter immediately
-                if (initialPage >= static_cast<int>(pages.size()) - 3 &&
+                // Halfway through the chapter, start fetching the next one in
+                // the background: by the time the last page is turned it is
+                // downloaded and extracted, so the jump is instant.  Three
+                // pages from the end was too late for a slow source.
+                if (pages.size() > 0 && initialPage * 2 >= static_cast<int>(pages.size()) - 1 &&
                     state_.getSettings()["autoPreloadNext"].boolean(true)) {
                     triggerBackgroundPreload(sourceId, sourceName, mangaId, mangaTitle, nextCh);
                 }
@@ -2027,8 +2058,9 @@ private:
                     onLocalChapterRead(sid, mid, hasNum ? chNum : state_.chapterNumFor(sid, mid, cid));
                 }
 
-                // Pre-download & pre-extract next chapter when within 3 pages of end
-                if (pageCount > 0 && pageIdx >= pageCount - 3 &&
+                // Pre-download & pre-extract the next chapter from halfway on,
+                // retried on every page turn until it lands.
+                if (pageCount > 0 && pageIdx * 2 >= pageCount - 1 &&
                     state_.getSettings()["autoPreloadNext"].boolean(true)) {
                     Json::Value chs = state_.getCachedChapters(sid, mid);
                     Json::Value prevCh, nextCh;

@@ -14,7 +14,8 @@
   - Extract `.cbz` pages to local `/tmp/rm2manga_pages` cache and render full-bleed in QtQuick (`1404 x 1872`).
   - Direct `MultiPointTouchArea` handling raw `QTouchEvent`s + stylus events without `Flickable` touch-stealing or `onDoubleClicked` tap delay.
   - Configurable `Manga (RTL)` / `Comic (LTR)` tap zones + configurable `invertSwipe` toggle (`Swipe: → is Next` / `Swipe: ← is Next`).
-  - Seamless chapter transitions with background next-chapter preloading near the end of the current chapter.
+  - Seamless chapter transitions with background next-chapter preloading from the middle of the current chapter on, retried on every page turn until it lands; one chapter never downloads twice at once (the preload and a chapter open share a per-chapter lock).
+  - Page downloads are retried with a growing pause and the bytes are checked to be an image, so a single flaky CDN response cannot abort a whole chapter ("Failed downloading page 11").
 
 ## 2. Verified Device & SDK Details (`root@10.11.99.1`)
 - **Hardware / OS**: `armv7l` (`Linux 5.4.70-v1.6.4-rm11x`), `glibc 2.43`, **Qt 6.10.3**.
