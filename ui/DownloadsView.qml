@@ -4,6 +4,7 @@ Item {
     id: dlRoot
 
     property var queueItems: []
+    property int queueTotal: 0
     property var downloadedItems: []
     property real cacheBytes: 0
     property bool autoDeleteRead: false
@@ -88,7 +89,7 @@ Item {
 
             // 1. Active Queue Section
             Column {
-                visible: dlRoot.queueItems && dlRoot.queueItems.length > 0
+                visible: dlRoot.queueTotal > 0 || (dlRoot.queueItems && dlRoot.queueItems.length > 0)
                 width: parent.width
                 spacing: 14
 
@@ -99,7 +100,7 @@ Item {
                     Text {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
-                        text: "Download Queue (" + (dlRoot.queueItems ? dlRoot.queueItems.length : 0) + ")"
+                        text: "Download Queue (" + (dlRoot.queueTotal > 0 ? dlRoot.queueTotal : (dlRoot.queueItems ? dlRoot.queueItems.length : 0)) + ")"
                         font.pixelSize: 28
                         font.bold: true
                         color: "#000000"
@@ -130,7 +131,7 @@ Item {
                 }
 
                 Repeater {
-                    model: dlRoot.queueItems
+                    model: dlRoot.visible ? dlRoot.queueItems : []
                     delegate: Rectangle {
                         width: dlCol.width
                         height: 118
@@ -204,6 +205,22 @@ Item {
                                 onClicked: (mouse) => dlRoot.cancelDownload(modelData.key || "", false)
                             }
                         }
+                    }
+                }
+
+                Rectangle {
+                    visible: dlRoot.queueTotal > (dlRoot.queueItems ? dlRoot.queueItems.length : 0)
+                    width: dlCol.width
+                    height: 64
+                    color: "#F8F8F8"
+                    border.width: 2
+                    border.color: "#000000"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "+ " + (dlRoot.queueTotal - (dlRoot.queueItems ? dlRoot.queueItems.length : 0)) + " more chapters queued"
+                        font.pixelSize: 21
+                        color: "#333333"
                     }
                 }
             }
@@ -336,7 +353,7 @@ Item {
                 spacing: 14
 
                 Repeater {
-                    model: dlRoot.groupedDownloads
+                    model: dlRoot.visible ? dlRoot.groupedDownloads : []
                     delegate: Column {
                         id: grpCol
                         width: dlCol.width
@@ -429,7 +446,7 @@ Item {
                             spacing: 0
 
                             Repeater {
-                                model: grpCol.grp.chapters
+                                model: (dlRoot.visible && grpCol.isExpanded) ? grpCol.grp.chapters : []
                                 delegate: Rectangle {
                                     width: grpCol.width
                                     height: 86

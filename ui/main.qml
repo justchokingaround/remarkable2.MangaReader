@@ -67,6 +67,7 @@ Rectangle {
     property var continueReading: null
     property var recentItems: []
     property var downloadQueue: []
+    property int downloadQueueTotal: 0
     property var downloadedItems: []
     property real cacheBytes: 0
     property var installedSources: []
@@ -243,6 +244,7 @@ Rectangle {
                     appRoot.recentItems = data.recent || [];
                     appRoot.downloadedItems = data.downloads || [];
                     appRoot.downloadQueue = data.queue || [];
+                    appRoot.downloadQueueTotal = (data.queue_total !== undefined) ? data.queue_total : appRoot.downloadQueue.length;
                     appRoot.installedSources = data.installed_sources || [];
                     if (data.source_config) {
                         appRoot.sourceConfig = data.source_config;
@@ -336,26 +338,31 @@ Rectangle {
 
                 case appRoot.evtDownloadsUpdated:
                     appRoot.downloadQueue = data.queue || [];
-                    appRoot.downloadedItems = data.downloads || [];
-                    appRoot.cacheBytes = data.cache_bytes || 0;
-                    if (appRoot.activeOverlay === "detail" && mangaDetailView.chapters && mangaDetailView.chapters.length > 0) {
-                        let dlSet = {};
-                        for (let i = 0; i < appRoot.downloadedItems.length; ++i) {
-                            let d = appRoot.downloadedItems[i];
-                            if (d.source_id === mangaDetailView.sourceId && d.manga_id === mangaDetailView.mangaId) {
-                                dlSet[d.chapter_id] = true;
+                    appRoot.downloadQueueTotal = (data.queue_total !== undefined) ? data.queue_total : appRoot.downloadQueue.length;
+                    if (data.downloads !== undefined) {
+                        appRoot.downloadedItems = data.downloads || [];
+                        if (appRoot.activeOverlay === "detail" && mangaDetailView.chapters && mangaDetailView.chapters.length > 0) {
+                            let dlSet = {};
+                            for (let i = 0; i < appRoot.downloadedItems.length; ++i) {
+                                let d = appRoot.downloadedItems[i];
+                                if (d.source_id === mangaDetailView.sourceId && d.manga_id === mangaDetailView.mangaId) {
+                                    dlSet[d.chapter_id] = true;
+                                }
                             }
-                        }
-                        let chs = mangaDetailView.chapters.slice();
-                        let changed = false;
-                        for (let j = 0; j < chs.length; ++j) {
-                            let want = Boolean(dlSet[chs[j].id]);
-                            if (Boolean(chs[j].downloaded) !== want) {
-                                chs[j] = Object.assign({}, chs[j], { downloaded: want });
-                                changed = true;
+                            let chs = mangaDetailView.chapters.slice();
+                            let changed = false;
+                            for (let j = 0; j < chs.length; ++j) {
+                                let want = Boolean(dlSet[chs[j].id]);
+                                if (Boolean(chs[j].downloaded) !== want) {
+                                    chs[j] = Object.assign({}, chs[j], { downloaded: want });
+                                    changed = true;
+                                }
                             }
+                            if (changed) mangaDetailView.chapters = chs;
                         }
-                        if (changed) mangaDetailView.chapters = chs;
+                    }
+                    if (data.cache_bytes !== undefined) {
+                        appRoot.cacheBytes = data.cache_bytes || 0;
                     }
                     break;
 
@@ -719,6 +726,7 @@ Rectangle {
             anchors.fill: parent
             visible: appRoot.activeTab === "downloads"
             queueItems: appRoot.downloadQueue
+            queueTotal: appRoot.downloadQueueTotal
             downloadedItems: appRoot.downloadedItems
             cacheBytes: appRoot.cacheBytes
             autoDeleteRead: appRoot.autoDeleteRead
@@ -871,7 +879,21 @@ Rectangle {
             );
         }
         onDownloadChaptersRequested: (items) => {
-            appRoot.sendReq(appRoot.reqDownloadChapters, { items: items });
+            if (!items || items.length === 0) return;
+            const CHUNK = 100;
+            if (items.length <= CHUNK) {
+                appRoot.sendReq(appRoot.reqDownloadChapters, { items: items });
+                return;
+            }
+            for (let i = 0; i < items.length; i += CHUNK) {
+                let slice = items.slice(i, i + CHUNK);
+                let isLast = (i + CHUNK >= items.length);
+                appRoot.sendReq(appRoot.reqDownloadChapters, {
+                    items: slice,
+                    silent: !isLast,
+                    toast_total: items.length
+                });
+            }
         }
         onAnilistRequested: () => {
             appRoot.alSearchResults = [];
@@ -1097,8 +1119,8 @@ Rectangle {
 
                         Text {
                             text: {
-                                if (modelData.id === "downloads" && appRoot.downloadQueue && appRoot.downloadQueue.length > 0) {
-                                    return modelData.label + " (" + appRoot.downloadQueue.length + ")";
+                                if (modelData.id === "downloads" && appRoot.downloadQueueTotal > 0) {
+                                    return modelData.label + " (" + appRoot.downloadQueueTotal + ")";
                                 }
                                 if (modelData.id === "anilist" && appRoot.anilistConflictCount > 0) {
                                     return modelData.label + " ⚠";

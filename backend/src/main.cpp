@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <csignal>
@@ -30,6 +31,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifdef __linux__
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 
@@ -102,6 +109,85 @@ struct CoverTask {
     std::string coverUrl;
 };
 
+// Holds a systemd-logind sleep block inhibitor while downloads are running so
+// xochitl / csl::power::Manager does not suspend the tablet mid-batch.
+// Uses a CLOEXEC pipe to `cat` so any crash or exit releases the lock at once.
+class SleepInhibitor {
+    std::mutex mu_;
+    pid_t pid_ = -1;
+    int pipeFd_ = -1;
+
+public:
+    ~SleepInhibitor() { release(); }
+
+    void acquire() {
+#ifdef __linux__
+        std::lock_guard<std::mutex> lock(mu_);
+        if (pid_ > 0) return;
+
+        int fds[2];
+        if (::pipe(fds) != 0) return;
+        ::fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+
+        pid_t pid = ::fork();
+        if (pid < 0) {
+            ::close(fds[0]);
+            ::close(fds[1]);
+            return;
+        }
+        if (pid == 0) {
+            ::close(fds[1]);
+            ::dup2(fds[0], STDIN_FILENO);
+            ::close(fds[0]);
+            int devnull = ::open("/dev/null", O_WRONLY);
+            if (devnull >= 0) {
+                ::dup2(devnull, STDOUT_FILENO);
+                ::dup2(devnull, STDERR_FILENO);
+                ::close(devnull);
+            }
+            const char* argv[] = {
+                "systemd-inhibit",
+                "--what=sleep",
+                "--mode=block",
+                "--who=rm2manga",
+                "--why=Downloading manga chapters",
+                "cat",
+                nullptr
+            };
+            ::execvp("systemd-inhibit", const_cast<char* const*>(argv));
+            ::_exit(127);
+        }
+        ::close(fds[0]);
+        pid_ = pid;
+        pipeFd_ = fds[1];
+#endif
+    }
+
+    void release() {
+#ifdef __linux__
+        std::lock_guard<std::mutex> lock(mu_);
+        if (pipeFd_ >= 0) {
+            ::close(pipeFd_);
+            pipeFd_ = -1;
+        }
+        if (pid_ > 0) {
+            int status = 0;
+            for (int i = 0; i < 20; ++i) {
+                pid_t r = ::waitpid(pid_, &status, WNOHANG);
+                if (r == pid_ || r < 0) {
+                    pid_ = -1;
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            ::kill(pid_, SIGTERM);
+            ::waitpid(pid_, &status, 0);
+            pid_ = -1;
+        }
+#endif
+    }
+};
+
 class Rm2MangaApp {
     appload::IpcConnection ipc_;
     store::StateStore state_;
@@ -159,6 +245,7 @@ class Rm2MangaApp {
     std::unique_ptr<DownloadTask> activeDl_;
     std::atomic<bool> cancelActiveDl_{false};
     std::thread dlWorker_;
+    SleepInhibitor sleepInhibitor_;
 
     // Cover art queue
     std::mutex coverMu_;
@@ -223,6 +310,7 @@ public:
         ipc_.closeSocket();
 
         if (dlWorker_.joinable()) dlWorker_.join();
+        sleepInhibitor_.release();
         if (coverWorker_.joinable()) coverWorker_.join();
         if (alWorker_.joinable()) alWorker_.join();
 
@@ -1024,8 +1112,12 @@ private:
         }
     }
 
-    Json::Value serializeDownloadQueue() {
+    Json::Value serializeDownloadQueue(size_t* totalOut = nullptr) {
         std::lock_guard<std::mutex> lock(dlMu_);
+        constexpr size_t MAX_QUEUE_PREVIEW = 25;
+        size_t total = (activeDl_ ? 1 : 0) + dlQueue_.size();
+        if (totalOut) *totalOut = total;
+
         Json::Value arr = Json::Value::array();
         if (activeDl_) {
             Json::Value item = Json::Value::object();
@@ -1041,7 +1133,9 @@ private:
             item["active"] = true;
             arr.push(std::move(item));
         }
+        size_t shown = activeDl_ ? 1 : 0;
         for (const auto& q : dlQueue_) {
+            if (shown >= MAX_QUEUE_PREVIEW) break;
             Json::Value item = Json::Value::object();
             item["key"] = q.key;
             item["source_id"] = q.sourceId;
@@ -1054,19 +1148,24 @@ private:
             item["progress_pct"] = 0;
             item["active"] = false;
             arr.push(std::move(item));
+            ++shown;
         }
         return arr;
     }
 
-    void pushDownloadsEvent() {
+    void pushDownloadsEvent(bool full = true) {
         Json::Value ev = Json::Value::object();
-        ev["queue"] = serializeDownloadQueue();
-        ev["downloads"] = state_.listDownloads();
-        uint64_t bytes = util::directorySizeBytes(pageCache_.root()) +
-                         util::directorySizeBytes(state_.localChaptersDir()) +
-                         util::directorySizeBytes(fs::path(aidoku_.homeDir()) / "downloads") +
-                         util::directorySizeBytes(arun_.downloadsDir());
-        ev["cache_bytes"] = static_cast<int64_t>(bytes);
+        size_t queueTotal = 0;
+        ev["queue"] = serializeDownloadQueue(&queueTotal);
+        ev["queue_total"] = static_cast<int64_t>(queueTotal);
+        if (full) {
+            ev["downloads"] = state_.listDownloads();
+            uint64_t bytes = util::directorySizeBytes(pageCache_.root()) +
+                             util::directorySizeBytes(state_.localChaptersDir()) +
+                             util::directorySizeBytes(fs::path(aidoku_.homeDir()) / "downloads") +
+                             util::directorySizeBytes(arun_.downloadsDir());
+            ev["cache_bytes"] = static_cast<int64_t>(bytes);
+        }
         ipc_.sendJson(EVT_DOWNLOADS_UPDATED, ev);
     }
 
@@ -1086,7 +1185,9 @@ private:
             fast["continue_reading"] = state_.getContinueReading();
             fast["recent"] = state_.listRecent();
             fast["downloads"] = state_.listDownloads();
-            fast["queue"] = serializeDownloadQueue();
+            size_t fastQueueTotal = 0;
+            fast["queue"] = serializeDownloadQueue(&fastQueueTotal);
+            fast["queue_total"] = static_cast<int64_t>(fastQueueTotal);
             fast["settings"] = state_.getSettings();
             Json::Value fastMd = Json::Value::array();
             Json::Value md = Json::Value::object();
@@ -1118,7 +1219,9 @@ private:
         full["continue_reading"] = state_.getContinueReading();
         full["recent"] = state_.listRecent();
         full["downloads"] = state_.listDownloads();
-        full["queue"] = serializeDownloadQueue();
+        size_t fullQueueTotal = 0;
+        full["queue"] = serializeDownloadQueue(&fullQueueTotal);
+        full["queue_total"] = static_cast<int64_t>(fullQueueTotal);
         full["settings"] = state_.getSettings();
         full["installed_sources"] = std::move(sources);
         full["source_config"] = aidoku_.getSourceConfig();
@@ -1401,6 +1504,11 @@ private:
             std::unique_ptr<DownloadTask> task;
             {
                 std::unique_lock<std::mutex> lock(dlMu_);
+                if (!shuttingDown_.load() && dlQueue_.empty()) {
+                    lock.unlock();
+                    sleepInhibitor_.release();
+                    lock.lock();
+                }
                 dlCv_.wait(lock, [this]() {
                     return shuttingDown_.load() || !dlQueue_.empty();
                 });
@@ -1412,7 +1520,8 @@ private:
                 activeDl_->status = "Starting...";
                 activeDl_->progressPct = 5;
             }
-            pushDownloadsEvent();
+            sleepInhibitor_.acquire();
+            pushDownloadsEvent(false);
 
             DownloadTask snapshot;
             {
@@ -1420,6 +1529,7 @@ private:
                 snapshot = *activeDl_;
             }
 
+            auto lastProgressPush = std::chrono::steady_clock::now() - std::chrono::seconds(2);
             std::string err;
             resolveChapterPages(
                 snapshot.sourceId, snapshot.sourceName,
@@ -1427,7 +1537,7 @@ private:
                 snapshot.chapterId, snapshot.chapterNum, snapshot.hasChapterNum,
                 snapshot.chapterTitle,
                 &cancelActiveDl_,
-                [this](const std::string& st, int pct) {
+                [this, &lastProgressPush](const std::string& st, int pct) {
                     {
                         std::lock_guard<std::mutex> lock(dlMu_);
                         if (activeDl_) {
@@ -1435,7 +1545,12 @@ private:
                             activeDl_->progressPct = pct;
                         }
                     }
-                    pushDownloadsEvent();
+                    auto now = std::chrono::steady_clock::now();
+                    if (pct >= 100 ||
+                        std::chrono::duration_cast<std::chrono::milliseconds>(now - lastProgressPush).count() >= 1000) {
+                        lastProgressPush = now;
+                        pushDownloadsEvent(false);
+                    }
                 },
                 &err);
 
@@ -1446,9 +1561,10 @@ private:
             if (!err.empty() && err != "Download cancelled") {
                 sendToast(snapshot.mangaTitle + ": " + err, true);
             }
-            pushDownloadsEvent();
+            pushDownloadsEvent(true);
             pushLibraryEvent();
         }
+        sleepInhibitor_.release();
     }
 
     void coverLoop() {
@@ -2143,10 +2259,16 @@ private:
                         ++added;
                     }
                 }
+                bool silent = req["silent"].boolean(false);
                 if (added > 0) {
                     dlCv_.notify_one();
-                    pushDownloadsEvent();
-                    sendToast("Queued " + std::to_string(added) + (added == 1 ? " chapter" : " chapters"));
+                    if (!silent) {
+                        pushDownloadsEvent(false);
+                        int toastCount = static_cast<int>(req["toast_total"].num(added));
+                        sendToast("Queued " + std::to_string(toastCount) + (toastCount == 1 ? " chapter" : " chapters"));
+                    }
+                } else if (!silent && req.has("toast_total")) {
+                    pushDownloadsEvent(false);
                 }
                 break;
             }
