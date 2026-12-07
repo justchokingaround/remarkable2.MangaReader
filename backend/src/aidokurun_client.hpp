@@ -581,6 +581,11 @@ public:
         } else {
             for (const auto& m : installedManifests()) sids.push_back(toSid(m["key"].str()));
         }
+        return searchSids(query, sids, errOut);
+    }
+
+    Json::Value searchSids(const std::string& query, const std::vector<std::string>& sids,
+                           std::string* errOut) {
         std::vector<Json::Value> results(sids.size());
         std::vector<std::string> errs(sids.size());
         std::vector<std::thread> ths;

@@ -1507,8 +1507,9 @@ private:
         std::string mode = req["mode"].str(query.empty() ? "discover" : "search");
         if (mode == "popular" || mode == "latest") mode = "discover";
         bool forceRefresh = req["force_refresh"].boolean(false);
+        std::string lang = req["lang"].str("");  // "en" | "ru" | "" (every language)
 
-        spawnAsync([this, mySeq, query, filter, mode, forceRefresh]() {
+        spawnAsync([this, mySeq, query, filter, mode, forceRefresh, lang]() {
             if (shuttingDown_.load() || searchSeq_.load() != mySeq) return;
 
             auto enrichItem = [this](Json::Value item) -> Json::Value {
@@ -1543,13 +1544,26 @@ private:
             std::string errors;
 
             // 0. aidoku-run (new-format) sources run in parallel with everything else
+            // "All" only searches the chosen language: fewer sources, much faster.
+            auto sidLang = [](const std::string& sid) {
+                return (sid.find(".ru.") != std::string::npos || sid == "mangapoisk") ? std::string("ru")
+                                                                                       : std::string("en");
+            };
             bool wantV2 = (filter == "all" || aidokurun::isV2Source(filter)) && arun_.available();
             std::string v2Err;
             std::future<Json::Value> v2Fut;
             if (wantV2) {
-                std::string only = (filter == "all") ? "" : filter;
-                v2Fut = std::async(std::launch::async, [this, query, only, &v2Err]() {
-                    return arun_.search(query, only, &v2Err);
+                std::vector<std::string> sids;
+                if (filter != "all") {
+                    sids.push_back(filter);
+                } else {
+                    for (const auto& s : arun_.listInstalled().asArray()) {
+                        std::string sid = s["id"].str();
+                        if (lang.empty() || sidLang(sid) == lang) sids.push_back(sid);
+                    }
+                }
+                v2Fut = std::async(std::launch::async, [this, query, sids, &v2Err]() {
+                    return arun_.searchSids(query, sids, &v2Err);
                 });
             }
             auto collectV2 = [&]() {
@@ -1560,7 +1574,7 @@ private:
             };
 
             // 1. MangaDex results (if filter is "all" or "mangadex")
-            if (filter == "all" || filter == "mangadex") {
+            if ((filter == "all" && lang != "ru") || filter == "mangadex") {
                 std::string mdErr;
                 Json::Value mdItems = mangadex_.queryMangaList(query, mode, &mdErr);
                 if (searchSeq_.load() != mySeq) { collectV2(); return; }

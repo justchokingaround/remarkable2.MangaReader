@@ -90,6 +90,7 @@ Rectangle {
     property bool invertSwipe: false
     property int ghostRefreshPages: 20
     property bool autoDeleteRead: false
+    property string browseLang: "en"
 
     // AniList
     property var anilistState: ({})
@@ -253,6 +254,7 @@ Rectangle {
                         appRoot.invertSwipe = Boolean(data.settings.invertSwipe);
                         appRoot.ghostRefreshPages = data.settings.ghostRefreshPages !== undefined ? data.settings.ghostRefreshPages : 20;
                         appRoot.autoDeleteRead = Boolean(data.settings.autoDeleteRead);
+                        appRoot.browseLang = data.settings.browseLang || "en";
                     }
                     break;
 
@@ -660,13 +662,19 @@ Rectangle {
             sourcesLoading: appRoot.sourcesLoading
             sourcesError: appRoot.sourcesError
             sourceConfig: appRoot.sourceConfig
+            browseLang: appRoot.browseLang
 
+            onLanguageSelected: (lang) => {
+                appRoot.browseLang = lang;
+                appRoot.sendReq(appRoot.reqUpdateSettings, { browseLang: lang });
+            }
             onRequestSearch: (q, filter, mode, forceRefresh) => {
                 appRoot.searchLoading = true;
                 appRoot.searchError = "";
                 appRoot.sendReq(appRoot.reqSearch, {
                     query: q,
                     source_filter: filter,
+                    lang: appRoot.browseLang,
                     mode: mode,
                     force_refresh: Boolean(forceRefresh)
                 });

@@ -20,6 +20,7 @@ Item {
     property string queryText: ""
     property string sourceFilter: "all"
     property string browseMode: "discover" // "discover" | "search"
+    property string browseLang: "en"       // "en" | "ru": which sources "All" searches
     property bool keyboardOpen: false
     property string activeInputTarget: "search" // "search" | "src_filter" | "new_url" | "raw_json"
 
@@ -48,6 +49,7 @@ Item {
     signal requestInstallSource(string sourceId, bool install)
     signal requestSaveSourceConfig(var configPayload)
     signal requestOpenLink(string text)
+    signal languageSelected(string lang)
 
     function formatDraftJson(lists, langs) {
         let cleanLists = lists ? lists.slice() : [];
@@ -92,24 +94,47 @@ Item {
         return false;
     }
 
+    // Entering Browse used to fire a discover query at every installed source, which
+    // made the tab unusable while it ran. Now it only waits: type a title or tap Discover.
     function ensureInitialCatalog() {
-        if (!installedSources || installedSources.length === 0) return;
-        if (!initialCatalogLoaded && (!searchResults || searchResults.length === 0) && !searchLoading) {
-            initialCatalogLoaded = true;
-            browseMode = "discover";
-            requestSearch("", sourceFilter, "discover", false);
+        initialCatalogLoaded = true;
+    }
+
+    function sourceLang(s) {
+        let id = (s && s.id) ? s.id : "";
+        if (id.indexOf(".ru.") >= 0 || id === "mangapoisk") return "ru";
+        return "en";
+    }
+
+    readonly property var langSources: {
+        let out = [];
+        let list = installedSources || [];
+        for (let i = 0; i < list.length; ++i) {
+            if (sourceLang(list[i]) === browseLang) out.push(list[i]);
+        }
+        return out;
+    }
+
+    function selectLanguage(lang) {
+        if (lang === browseLang) return;
+        browseLang = lang;
+        languageSelected(lang);
+        let keep = false;
+        for (let i = 0; i < langSources.length; ++i) {
+            if (langSources[i].id === sourceFilter) keep = true;
+        }
+        if (!keep) sourceFilter = "all";
+        keyboardOpen = false;
+        let q = queryText.trim();
+        if (q.length > 0) {
+            browseMode = "search";
+            requestSearch(q, sourceFilter, "search", false);
         }
     }
 
     onInstalledSourcesChanged: {
         if (sourceFilter !== "all" && !isSourceInstalled(sourceFilter)) {
             sourceFilter = "all";
-        }
-        if (visible && installedSources && installedSources.length > 0 &&
-            (!searchResults || searchResults.length === 0) && !searchLoading) {
-            initialCatalogLoaded = true;
-            browseMode = "discover";
-            requestSearch("", sourceFilter, "discover", false);
         }
     }
 
@@ -489,6 +514,39 @@ Item {
                 id: pillsRow
                 spacing: 10
 
+                // Language toggle: which sources "All" searches
+                Repeater {
+                    model: [ { id: "en", label: "EN" }, { id: "ru", label: "RU" } ]
+                    delegate: Rectangle {
+                        id: langPill
+                        readonly property bool sel: browseRoot.browseLang === modelData.id
+                        width: 78
+                        height: 56
+                        color: (langPill.sel || langArea.pressed) ? "#000000" : "#FFFFFF"
+                        border.width: 2
+                        border.color: "#000000"
+                        Text {
+                            anchors.centerIn: parent
+                            text: modelData.label
+                            font.pixelSize: 22
+                            font.bold: true
+                            color: (langPill.sel || langArea.pressed) ? "#FFFFFF" : "#000000"
+                        }
+                        MouseArea {
+                            id: langArea
+                            anchors.fill: parent
+                            onClicked: (mouse) => browseRoot.selectLanguage(modelData.id)
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 2
+                    height: 40
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: "#000000"
+                }
+
                 // Discover Feed Pill
                 Rectangle {
                     id: discPill
@@ -568,7 +626,7 @@ Item {
                     Text {
                         id: allSrcTxt
                         anchors.centerIn: parent
-                        text: "All Installed"
+                        text: browseRoot.browseLang === "ru" ? "All RU" : "All EN"
                         font.pixelSize: 21
                         font.bold: allSrcPill.sel
                         color: (allSrcPill.sel || allSrcArea.pressed) ? "#FFFFFF" : "#000000"
@@ -593,7 +651,7 @@ Item {
 
                 // Per-Source Discover / Search Pills
                 Repeater {
-                    model: browseRoot.installedSources
+                    model: browseRoot.langSources
                     delegate: Rectangle {
                         id: dynSrcPill
                         readonly property bool sel: browseRoot.sourceFilter === modelData.id
@@ -750,7 +808,7 @@ Item {
                         anchors.horizontalCenter: parent.horizontalCenter
                         text: browseRoot.queryText.trim().length > 0
                               ? "No manga matched \"" + browseRoot.queryText.trim() + "\"."
-                              : "Tap Discover or enter a title above to browse installed sources."
+                              : "Type a title above, or tap Discover for popular manga."
                         font.pixelSize: 23
                         color: "#333333"
                     }

@@ -39,6 +39,7 @@ class StateStore {
             s["autoPreloadNext"] = true;
             s["ghostRefreshPages"] = 20;
             s["autoDeleteRead"] = false;
+            s["browseLang"] = "en";
             root_["settings"] = std::move(s);
         } else {
             if (!root_["settings"].has("invertSwipe")) {
@@ -92,6 +93,7 @@ public:
         if (patch.has("invertSwipe")) s["invertSwipe"] = patch["invertSwipe"].boolean(false);
         if (patch.has("autoPreloadNext")) s["autoPreloadNext"] = patch["autoPreloadNext"].boolean(true);
         if (patch.has("ghostRefreshPages")) s["ghostRefreshPages"] = patch["ghostRefreshPages"].integer(20);
+        if (patch.has("browseLang")) s["browseLang"] = patch["browseLang"].str("en");
         if (patch.has("autoDeleteRead")) s["autoDeleteRead"] = patch["autoDeleteRead"].boolean(false);
         saveLocked();
         return s;
