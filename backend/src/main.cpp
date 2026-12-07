@@ -1557,7 +1557,9 @@ private:
                 if (filter != "all") {
                     sids.push_back(filter);
                 } else {
-                    for (const auto& s : arun_.listInstalled().asArray()) {
+                    // Keep the list alive: ranging over a temporary's asArray() dangles.
+                    const Json::Value installedV2 = arun_.listInstalled();
+                    for (const auto& s : installedV2.asArray()) {
                         std::string sid = s["id"].str();
                         if (lang.empty() || sidLang(sid) == lang) sids.push_back(sid);
                     }
