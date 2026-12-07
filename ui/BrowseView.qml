@@ -4,6 +4,13 @@ Item {
     id: browseRoot
 
     property var searchResults: []
+    // Query of the last search actually sent: "No manga matched" only makes sense for it,
+    // not for every half-typed letter on the on-screen keyboard.
+    property string submittedQuery: ""
+    Connections {
+        target: browseRoot
+        function onRequestSearch(q) { browseRoot.submittedQuery = (q || "").trim(); }
+    }
     property bool searchLoading: false
     property string searchError: ""
     property var installedSources: []
@@ -806,7 +813,8 @@ Item {
 
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        text: browseRoot.queryText.trim().length > 0
+                        text: (browseRoot.queryText.trim().length > 0 &&
+                               browseRoot.queryText.trim() === browseRoot.submittedQuery)
                               ? "No manga matched \"" + browseRoot.queryText.trim() + "\"."
                               : "Type a title above, or tap Discover for popular manga."
                         font.pixelSize: 23

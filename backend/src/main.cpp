@@ -8,6 +8,7 @@
 #include "json.hpp"
 #include "mangadex_client.hpp"
 #include "mangapoisk_client.hpp"
+#include "rank.hpp"
 #include "state_store.hpp"
 #include "util.hpp"
 #include "third_party/qrcodegen.cpp"
@@ -1683,6 +1684,8 @@ private:
 
             collectV2();
             if (searchSeq_.load() != mySeq) return;
+
+            if (!query.empty()) rank::sortResults(combined, query);
 
             // Keep search payloads reasonably small for the QML side (and well below the IPC
             // socket buffer, see appload_ipc.hpp): trim descriptions, drop trailing results.
