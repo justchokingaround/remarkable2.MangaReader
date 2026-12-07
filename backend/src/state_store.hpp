@@ -38,10 +38,14 @@ class StateStore {
             s["invertSwipe"] = false;
             s["autoPreloadNext"] = true;
             s["ghostRefreshPages"] = 20;
+            s["autoDeleteRead"] = false;
             root_["settings"] = std::move(s);
         } else {
             if (!root_["settings"].has("invertSwipe")) {
                 root_["settings"]["invertSwipe"] = false;
+            }
+            if (!root_["settings"].has("autoDeleteRead")) {
+                root_["settings"]["autoDeleteRead"] = false;
             }
         }
         if (!root_["mangas"].isObject()) root_["mangas"] = Json::Value::object();
@@ -88,6 +92,7 @@ public:
         if (patch.has("invertSwipe")) s["invertSwipe"] = patch["invertSwipe"].boolean(false);
         if (patch.has("autoPreloadNext")) s["autoPreloadNext"] = patch["autoPreloadNext"].boolean(true);
         if (patch.has("ghostRefreshPages")) s["ghostRefreshPages"] = patch["ghostRefreshPages"].integer(20);
+        if (patch.has("autoDeleteRead")) s["autoDeleteRead"] = patch["autoDeleteRead"].boolean(false);
         saveLocked();
         return s;
     }
@@ -419,6 +424,43 @@ public:
         return root_["downloads"][ckey];
     }
 
+    bool hasDownload(const std::string& sourceId,
+                     const std::string& mangaId,
+                     const std::string& chapterId) const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return root_["downloads"].has(makeChapterKey(sourceId, mangaId, chapterId));
+    }
+
+    int removeMangaDownloads(const std::string& sourceId,
+                             const std::string& mangaId) {
+        std::lock_guard<std::mutex> lock(mu_);
+        std::vector<std::string> keysToRemove;
+        for (const auto& kv : root_["downloads"].asObject()) {
+            if (kv.second["source_id"].str() == sourceId &&
+                kv.second["manga_id"].str() == mangaId) {
+                std::string sp = kv.second["storage_path"].str();
+                if (!sp.empty()) {
+                    std::error_code ec;
+                    fs::remove_all(sp, ec);
+                }
+                keysToRemove.push_back(kv.first);
+            }
+        }
+        for (const auto& k : keysToRemove) {
+            root_["downloads"].erase(k);
+        }
+
+        std::string mkey = makeMangaKey(sourceId, mangaId);
+        Json::Value& cached = root_["chapters_cache"][mkey];
+        if (cached.isArray()) {
+            for (auto& c : cached.asArrayMut()) {
+                c["downloaded"] = false;
+            }
+        }
+        if (!keysToRemove.empty()) saveLocked();
+        return static_cast<int>(keysToRemove.size());
+    }
+
     void removeDownloadRecord(const std::string& sourceId,
                               const std::string& mangaId,
                               const std::string& chapterId) {
@@ -533,7 +575,24 @@ public:
         std::lock_guard<std::mutex> lock(mu_);
         std::vector<Json::Value> items;
         for (const auto& kv : root_["downloads"].asObject()) {
-            items.push_back(kv.second);
+            Json::Value copy = kv.second;
+            int64_t sz = 0;
+            std::string sp = copy["storage_path"].str();
+            if (!sp.empty()) {
+                std::error_code ec;
+                if (fs::is_regular_file(sp, ec)) {
+                    sz = static_cast<int64_t>(fs::file_size(sp, ec));
+                } else if (fs::is_directory(sp, ec)) {
+                    for (auto it = fs::recursive_directory_iterator(sp, ec);
+                         !ec && it != fs::recursive_directory_iterator(); ++it) {
+                        if (it->is_regular_file(ec)) {
+                            sz += static_cast<int64_t>(it->file_size(ec));
+                        }
+                    }
+                }
+            }
+            copy["size_bytes"] = sz;
+            items.push_back(std::move(copy));
         }
         std::sort(items.begin(), items.end(), [](const Json::Value& a, const Json::Value& b) {
             int64_t ta = a["downloaded_at"].integer(0);

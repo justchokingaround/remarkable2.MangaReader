@@ -89,6 +89,7 @@ Rectangle {
     property string fitMode: "contain"
     property bool invertSwipe: false
     property int ghostRefreshPages: 20
+    property bool autoDeleteRead: false
 
     // AniList
     property var anilistState: ({})
@@ -251,6 +252,7 @@ Rectangle {
                         appRoot.fitMode = data.settings.fitMode || "contain";
                         appRoot.invertSwipe = Boolean(data.settings.invertSwipe);
                         appRoot.ghostRefreshPages = data.settings.ghostRefreshPages !== undefined ? data.settings.ghostRefreshPages : 20;
+                        appRoot.autoDeleteRead = Boolean(data.settings.autoDeleteRead);
                     }
                     break;
 
@@ -334,6 +336,25 @@ Rectangle {
                     appRoot.downloadQueue = data.queue || [];
                     appRoot.downloadedItems = data.downloads || [];
                     appRoot.cacheBytes = data.cache_bytes || 0;
+                    if (appRoot.activeOverlay === "detail" && mangaDetailView.chapters && mangaDetailView.chapters.length > 0) {
+                        let dlSet = {};
+                        for (let i = 0; i < appRoot.downloadedItems.length; ++i) {
+                            let d = appRoot.downloadedItems[i];
+                            if (d.source_id === mangaDetailView.sourceId && d.manga_id === mangaDetailView.mangaId) {
+                                dlSet[d.chapter_id] = true;
+                            }
+                        }
+                        let chs = mangaDetailView.chapters.slice();
+                        let changed = false;
+                        for (let j = 0; j < chs.length; ++j) {
+                            let want = Boolean(dlSet[chs[j].id]);
+                            if (Boolean(chs[j].downloaded) !== want) {
+                                chs[j] = Object.assign({}, chs[j], { downloaded: want });
+                                changed = true;
+                            }
+                        }
+                        if (changed) mangaDetailView.chapters = chs;
+                    }
                     break;
 
                 case appRoot.evtSourcesList:
@@ -692,6 +713,7 @@ Rectangle {
             queueItems: appRoot.downloadQueue
             downloadedItems: appRoot.downloadedItems
             cacheBytes: appRoot.cacheBytes
+            autoDeleteRead: appRoot.autoDeleteRead
 
             onOpenDownloadedChapter: (dl) => {
                 appRoot.launchChapter(
@@ -709,6 +731,17 @@ Rectangle {
                     manga_id: dl.manga_id,
                     chapter_id: dl.chapter_id
                 });
+            }
+            onDeleteMangaDownloads: (sourceId, mangaId) => {
+                appRoot.sendReq(appRoot.reqDeleteDownload, {
+                    delete_manga: true,
+                    source_id: sourceId,
+                    manga_id: mangaId
+                });
+            }
+            onToggleAutoDeleteRead: (enabled) => {
+                appRoot.autoDeleteRead = enabled;
+                appRoot.sendReq(appRoot.reqUpdateSettings, { autoDeleteRead: enabled });
             }
             onClearTempCache: () => {
                 appRoot.sendReq(appRoot.reqDeleteDownload, { clear_cache: true });
@@ -781,6 +814,15 @@ Rectangle {
         anchors.right: parent.right
         anchors.bottom: bottomNavBar.top
         z: 15
+        downloadedItems: appRoot.downloadedItems
+
+        onDeleteMangaDownloadsRequested: () => {
+            appRoot.sendReq(appRoot.reqDeleteDownload, {
+                delete_manga: true,
+                source_id: mangaDetailView.sourceId,
+                manga_id: mangaDetailView.mangaId
+            });
+        }
 
         onBackRequested: () => { appRoot.activeOverlay = "none"; }
         onRefreshRequested: () => {

@@ -480,7 +480,7 @@ private:
                 });
             }
             if (wantMangadex) addAll(mangadex_.queryMangaList(q, "search", &mdErr));
-            if (allowed("mangapoisk")) {
+            if (!wanted.empty() && allowed("mangapoisk")) {
                 Json::Value mps = mpoisk_.search(q, nullptr);
                 for (const auto& m : mps.asArray()) {
                     Json::Value item = m;
@@ -750,8 +750,8 @@ private:
         // Likely source for this host
         static const std::vector<std::pair<std::string, std::string>> kHosts = {
             {"mangalib", "v2.ru.mangalib"}, {"cdnlibs", "v2.ru.mangalib"}, {"imglib", "v2.ru.mangalib"},
-            {"hentaicdn", "v2.ru.mangalib"}, {"remanga", "v2.ru.remanga"}, {"mangadex", "mangadex"},
-            {"weebcentral", "v2.en.weebcentral"}, {"mangafire", "v2.multi.mangafire"},
+            {"hentaicdn", "v2.ru.mangalib"}, {"seimanga", "v2.ru.seimanga"}, {"remanga", "v2.ru.remanga"},
+            {"mangadex", "mangadex"}, {"weebcentral", "v2.en.weebcentral"}, {"mangafire", "v2.multi.mangafire"},
             {"mangapoisk", "mangapoisk"},
         };
         std::vector<std::string> trySources;
@@ -959,16 +959,6 @@ private:
         md["builtin"] = true;
         list.push(md);
 
-        // Russian catalogue: MangaLib drops licensed titles and ReManga does not carry
-        // them, so ship a native engine for MangaPoisk as well.
-        Json::Value mp = Json::Value::object();
-        mp["id"] = "mangapoisk";
-        mp["name"] = "MangaPoisk";
-        mp["version"] = 1;
-        mp["builtin"] = true;
-        mp["language"] = "ru";
-        list.push(mp);
-
         bool online = aidoku_.hasLegacySources() && aidoku_.ensureRunning();
         if (aidokuOnlineOut) *aidokuOnlineOut = online;
         Json::Value v2 = arun_.listInstalled();
@@ -1104,13 +1094,6 @@ private:
             md["version"] = 5;
             md["builtin"] = true;
             fastMd.push(md);
-            Json::Value fastMp = Json::Value::object();
-            fastMp["id"] = "mangapoisk";
-            fastMp["name"] = "MangaPoisk";
-            fastMp["version"] = 1;
-            fastMp["builtin"] = true;
-            fastMp["language"] = "ru";
-            fastMd.push(fastMp);
             fast["installed_sources"] = std::move(fastMd);
             fast["source_config"] = aidoku_.getSourceConfig();
             fast["aidoku_online"] = false;
@@ -1591,8 +1574,8 @@ private:
                 }
             }
 
-            // 1b. MangaPoisk (native Russian catalogue)
-            if (filter == "all" || filter == "mangapoisk") {
+            // 1b. MangaPoisk (only if explicitly selected)
+            if (filter == "mangapoisk") {
                 std::string mpErr;
                 Json::Value mpItems = mpoisk_.search(query, &mpErr);
                 if (searchSeq_.load() != mySeq) { collectV2(); return; }
@@ -2056,6 +2039,11 @@ private:
                 }
                 if (completed) {
                     onLocalChapterRead(sid, mid, hasNum ? chNum : state_.chapterNumFor(sid, mid, cid));
+                    if (state_.getSettings()["autoDeleteRead"].boolean(false) &&
+                        state_.hasDownload(sid, mid, cid)) {
+                        state_.removeDownloadRecord(sid, mid, cid);
+                        pushDownloadsEvent();
+                    }
                 }
 
                 // Pre-download & pre-extract the next chapter from halfway on,
@@ -2082,7 +2070,14 @@ private:
                         aidoku_.markChapterRead(sid, mid, cid, nullptr);
                     });
                 }
-                if (read) onLocalChapterRead(sid, mid, state_.chapterNumFor(sid, mid, cid));
+                if (read) {
+                    onLocalChapterRead(sid, mid, state_.chapterNumFor(sid, mid, cid));
+                    if (state_.getSettings()["autoDeleteRead"].boolean(false) &&
+                        state_.hasDownload(sid, mid, cid)) {
+                        state_.removeDownloadRecord(sid, mid, cid);
+                        pushDownloadsEvent();
+                    }
+                }
                 pushLibraryEvent();
                 break;
             }
@@ -2157,6 +2152,26 @@ private:
                     pageCache_.clearAll();
                     pushDownloadsEvent();
                     sendToast("Cleared temporary page cache");
+                } else if (req["delete_manga"].boolean(false)) {
+                    std::string sid = req["source_id"].str();
+                    std::string mid = req["manga_id"].str();
+                    {
+                        std::lock_guard<std::mutex> lock(dlMu_);
+                        if (activeDl_ && activeDl_->sourceId == sid && activeDl_->mangaId == mid) {
+                            cancelActiveDl_ = true;
+                        }
+                        dlQueue_.erase(
+                            std::remove_if(dlQueue_.begin(), dlQueue_.end(),
+                                           [&](const DownloadTask& t) {
+                                               return t.sourceId == sid && t.mangaId == mid;
+                                           }),
+                            dlQueue_.end());
+                    }
+                    int removed = state_.removeMangaDownloads(sid, mid);
+                    pushDownloadsEvent();
+                    pushLibraryEvent();
+                    sendToast("Deleted " + std::to_string(removed) +
+                              (removed == 1 ? " chapter" : " chapters"));
                 } else {
                     state_.removeDownloadRecord(req["source_id"].str(),
                                                 req["manga_id"].str(),

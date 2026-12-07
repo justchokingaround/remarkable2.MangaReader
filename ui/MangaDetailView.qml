@@ -20,18 +20,45 @@ Rectangle {
     property bool loading: false
     property string errorMessage: ""
     property var anilistInfo: ({})
+    property var downloadedItems: []
 
     property bool sortDescending: true
     property string chapterFilter: "all" // "all" | "unread" | "downloaded"
+    property bool confirmClearDl: false
+
+    onMangaIdChanged: confirmClearDl = false
+    onVisibleChanged: if (!visible) confirmClearDl = false
 
     signal backRequested()
     signal refreshRequested()
     signal toggleLibraryRequested(bool add)
     signal openChapterRequested(var chapterObj)
     signal downloadChaptersRequested(var chapterList)
+    signal deleteMangaDownloadsRequested()
     signal toggleChapterReadRequested(var chapterObj, bool markRead)
     signal anilistRequested()
     signal searchElsewhereRequested()
+
+    readonly property var mangaDownloadStats: {
+        let count = 0;
+        let bytes = 0;
+        let list = downloadedItems || [];
+        for (let i = 0; i < list.length; ++i) {
+            let d = list[i];
+            if (d.source_id === sourceId && d.manga_id === mangaId) {
+                count++;
+                bytes += (d.size_bytes || 0);
+            }
+        }
+        return { count: count, bytes: bytes };
+    }
+
+    function formatSize(bytes) {
+        if (!bytes || bytes <= 0) return "";
+        let mb = bytes / (1024 * 1024);
+        if (mb < 1) return Math.round(bytes / 1024) + " KB";
+        return mb.toFixed(1) + " MB";
+    }
 
     readonly property var chronologicalChapters: {
         if (!chapters || chapters.length === 0) return [];
@@ -185,28 +212,49 @@ Rectangle {
             spacing: 10
 
             Rectangle {
-                width: 158
+                width: 122
                 height: 58
-                color: dl5Area.pressed ? "#000000" : "#FFFFFF"
+                color: dl10Area.pressed ? "#000000" : "#FFFFFF"
                 border.width: 2
                 border.color: "#000000"
 
                 Text {
                     anchors.centerIn: parent
-                    text: "⬇ Next 5"
+                    text: "⬇ +10"
                     font.pixelSize: 20
                     font.bold: true
-                    color: dl5Area.pressed ? "#FFFFFF" : "#000000"
+                    color: dl10Area.pressed ? "#FFFFFF" : "#000000"
                 }
                 MouseArea {
-                    id: dl5Area
+                    id: dl10Area
                     anchors.fill: parent
-                    onClicked: (mouse) => detailRoot.queueUnreadDownloads(5)
+                    onClicked: (mouse) => detailRoot.queueUnreadDownloads(10)
                 }
             }
 
             Rectangle {
-                width: 176
+                width: 122
+                height: 58
+                color: dl25Area.pressed ? "#000000" : "#FFFFFF"
+                border.width: 2
+                border.color: "#000000"
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "⬇ +25"
+                    font.pixelSize: 20
+                    font.bold: true
+                    color: dl25Area.pressed ? "#FFFFFF" : "#000000"
+                }
+                MouseArea {
+                    id: dl25Area
+                    anchors.fill: parent
+                    onClicked: (mouse) => detailRoot.queueUnreadDownloads(25)
+                }
+            }
+
+            Rectangle {
+                width: 118
                 height: 58
                 color: dlAllArea.pressed ? "#000000" : "#FFFFFF"
                 border.width: 2
@@ -214,7 +262,7 @@ Rectangle {
 
                 Text {
                     anchors.centerIn: parent
-                    text: "⬇ All Unread"
+                    text: "⬇ All"
                     font.pixelSize: 20
                     font.bold: true
                     color: dlAllArea.pressed ? "#FFFFFF" : "#000000"
@@ -227,7 +275,7 @@ Rectangle {
             }
 
             Rectangle {
-                width: 164
+                width: 148
                 height: 58
                 color: refArea.pressed ? "#000000" : "#FFFFFF"
                 border.width: 2
@@ -502,26 +550,66 @@ Rectangle {
                 }
             }
 
-            Rectangle {
+            Row {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
-                width: 190
-                height: 48
-                color: sortArea.pressed ? "#000000" : "#FFFFFF"
-                border.width: 2
-                border.color: "#000000"
+                spacing: 10
 
-                Text {
-                    anchors.centerIn: parent
-                    text: detailRoot.sortDescending ? "Sort: Newest ↓" : "Sort: Oldest ↑"
-                    font.pixelSize: 19
-                    font.bold: true
-                    color: sortArea.pressed ? "#FFFFFF" : "#000000"
+                Rectangle {
+                    visible: detailRoot.mangaDownloadStats.count > 0
+                    width: clrDlTxt.implicitWidth + 30
+                    height: 48
+                    color: (detailRoot.confirmClearDl || clrDlArea.pressed) ? "#000000" : "#FFFFFF"
+                    border.width: 2
+                    border.color: "#000000"
+
+                    Text {
+                        id: clrDlTxt
+                        anchors.centerIn: parent
+                        text: {
+                            if (detailRoot.confirmClearDl) {
+                                return "Confirm delete " + detailRoot.mangaDownloadStats.count + "?";
+                            }
+                            let sz = detailRoot.formatSize(detailRoot.mangaDownloadStats.bytes);
+                            return "Clear downloads" + (sz ? " (" + sz + ")" : " (" + detailRoot.mangaDownloadStats.count + ")");
+                        }
+                        font.pixelSize: 19
+                        font.bold: true
+                        color: (detailRoot.confirmClearDl || clrDlArea.pressed) ? "#FFFFFF" : "#000000"
+                    }
+                    MouseArea {
+                        id: clrDlArea
+                        anchors.fill: parent
+                        onClicked: (mouse) => {
+                            if (detailRoot.confirmClearDl) {
+                                detailRoot.confirmClearDl = false;
+                                detailRoot.deleteMangaDownloadsRequested();
+                            } else {
+                                detailRoot.confirmClearDl = true;
+                            }
+                        }
+                    }
                 }
-                MouseArea {
-                    id: sortArea
-                    anchors.fill: parent
-                    onClicked: (mouse) => { detailRoot.sortDescending = !detailRoot.sortDescending; }
+
+                Rectangle {
+                    width: 190
+                    height: 48
+                    color: sortArea.pressed ? "#000000" : "#FFFFFF"
+                    border.width: 2
+                    border.color: "#000000"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: detailRoot.sortDescending ? "Sort: Newest ↓" : "Sort: Oldest ↑"
+                        font.pixelSize: 19
+                        font.bold: true
+                        color: sortArea.pressed ? "#FFFFFF" : "#000000"
+                    }
+                    MouseArea {
+                        id: sortArea
+                        anchors.fill: parent
+                        onClicked: (mouse) => { detailRoot.sortDescending = !detailRoot.sortDescending; }
+                    }
                 }
             }
         }
