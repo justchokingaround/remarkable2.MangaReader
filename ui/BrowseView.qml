@@ -7,9 +7,8 @@ Item {
     // Query of the last search actually sent: "No manga matched" only makes sense for it,
     // not for every half-typed letter on the on-screen keyboard.
     property string submittedQuery: ""
-    Connections {
-        target: browseRoot
-        function onRequestSearch(q) { browseRoot.submittedQuery = (q || "").trim(); }
+    onRequestSearch: (query, sourceFilter, mode, forceRefresh) => {
+        browseRoot.submittedQuery = mode === "search" ? (query || "").trim() : "";
     }
     property bool searchLoading: false
     property string searchError: ""
