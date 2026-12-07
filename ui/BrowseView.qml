@@ -10,6 +10,9 @@ Item {
     onRequestSearch: (query, sourceFilter, mode, forceRefresh) => {
         browseRoot.submittedQuery = mode === "search" ? (query || "").trim() : "";
     }
+    // any edit of the field invalidates the last submitted query (retyping "H" after an
+    // earlier "H" search must not bring the message back); submits come after the edit
+    onQueryTextChanged: submittedQuery = ""
     property bool searchLoading: false
     property string searchError: ""
     property var installedSources: []
