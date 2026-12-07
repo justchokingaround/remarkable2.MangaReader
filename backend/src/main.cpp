@@ -1570,7 +1570,13 @@ private:
                 if (!v2Fut.valid()) return;
                 Json::Value items = v2Fut.get();
                 for (const auto& m : items.asArray()) combined.push(enrichItem(m));
-                if (!v2Err.empty() && filter != "all" && items.empty()) errors = v2Err;
+                // Surface failures also for "All" when nothing came back: otherwise a flaky
+                // source reads as "No manga matched" with no hint why.
+                if (!v2Err.empty() && items.empty()) errors = v2Err;
+                if (!v2Err.empty()) {
+                    std::cerr << "[rm2manga] search \"" << query << "\" filter=" << filter << " lang=" << lang
+                              << " error: " << v2Err << "\n";
+                }
             };
 
             // 1. MangaDex results (if filter is "all" or "mangadex")
